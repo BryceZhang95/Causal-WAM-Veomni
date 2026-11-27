@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 import pyarrow.parquet as pq
 import yaml
 
-from veomni.data.causal_cosmos3.datasets.split import required_train_episodes_for_masks
+from scripts.causal_cosmos3.datasets.train_coverage import required_train_episodes_for_masks
 from veomni.data.causal_cosmos3.readers.lerobot import ActionColumns, read_info
 
 

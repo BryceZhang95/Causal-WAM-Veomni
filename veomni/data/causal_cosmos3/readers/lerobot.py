@@ -190,7 +190,7 @@ def read_episode_windows(root, relative_path):
 def episode_frame_bounds(length, *, columns=None, window=None):
     """Frame bounds for T actions and T+1 observations inside the approved interval."""
     lo, hi = (0, length) if window is None else window
-    if not 0 <= lo <= hi <= length:
+    if window is not None and not 0 <= lo <= hi <= length:
         raise ValueError(f"Observation interval {(lo, hi)} exceeds episode length {length}")
     if columns is None:
         return lo, hi

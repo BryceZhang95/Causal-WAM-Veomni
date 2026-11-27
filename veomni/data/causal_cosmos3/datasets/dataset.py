@@ -407,10 +407,6 @@ class ActionDataset(LeRobotDataset):
         self.geometry = geometry or Geometry()
         candidates = candidates or CandidateConfig()
         candidates.validate(self.geometry)
-        for key in ("mode", "max_actions", "start_stride"):
-            measured = getattr(processor, "statistics_candidates", {}).get(key)
-            if measured is not None and measured != getattr(candidates, key):
-                raise ValueError(f"Statistics {key} differs from the configured sampling windows")
         for key, value in {
             "actions_per_block": self.geometry.actions_per_block,
             "video_stride": self.geometry.video_stride,

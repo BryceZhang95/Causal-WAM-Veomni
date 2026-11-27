@@ -82,7 +82,6 @@ class ActionProcessor:
             statistics = json.loads(Path(statistics).read_text())
         self.statistics = statistics
         self.statistics_geometry = (statistics or {}).get("provenance", {}).get("geometry", {})
-        self.statistics_candidates = (statistics or {}).get("provenance", {}).get("candidates", {})
         if statistics is not None:
             if statistics.get("provenance", {}).get("kind") == "mock":
                 raise ValueError("Production data loading requires measured statistics")

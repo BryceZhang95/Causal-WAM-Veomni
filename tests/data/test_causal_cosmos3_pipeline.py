@@ -2962,23 +2962,57 @@ def test_validation_keeps_rare_schema_in_training():
 
 
 @pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
-def test_published_source_manifest_through_training_cli(training_yaml, tmp_path):
+def test_native_source_digest_is_checked_during_acceptance(tmp_path):
     import hashlib
 
-    from tasks.train_causal_cosmos3 import parse_causal_cosmos3_args
+    from scripts.causal_cosmos3.verify_action_data import read_acceptance_sources
 
     source = tmp_path / "sources.yaml"
-    data = source.read_bytes()
-    published = tmp_path / "published.yaml"
-    published.write_bytes(data)
-    source.write_text(
-        yaml.safe_dump({"published_manifest": {"path": published.name, "sha256": hashlib.sha256(data).hexdigest()}})
-    )
-    _, config = parse_causal_cosmos3_args([str(training_yaml)])
-    assert config["sources"] == yaml.safe_load(data)["sources"]
-    published.write_bytes(data + b"\n")
+    config = {"sources": [{"name": "fixture", "roots": ["example"]}]}
+    data = yaml.safe_dump(config).encode()
+    source.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    assert read_acceptance_sources(source, digest) == config
+    source.write_bytes(data + b"\n")
+    assert read_acceptance_sources(source) == config
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        parse_causal_cosmos3_args([str(training_yaml)])
+        read_acceptance_sources(source, digest)
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+@pytest.mark.parametrize("stage", ["action", "video"])
+def test_required_train_episodes_only_affect_action(roots, stage):
+    root = roots[0]
+    add_split_episodes(root, 10)
+    cfg = config([root], "sample_uniform", 0)
+    cfg.update(stage=stage, validation={"split_ratio": 0.2, "seed": 73})
+    original = split_dataset_config(cfg)[2]
+    held = original["roots"][0]["validation_episodes"]
+    cfg["sources"][0]["required_train_episodes"] = {str(root): [held[0]]}
+    with_guard = split_dataset_config(cfg)[2]
+    if stage == "action":
+        assert held[0] in with_guard["roots"][0]["train_episodes"]
+        assert len(with_guard["roots"][0]["validation_episodes"]) == len(held)
+    else:
+        assert with_guard == original
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+def test_legacy_sampling_metadata_is_checked_only_at_acceptance(roots):
+    from scripts.causal_cosmos3.verify_action_data import check_statistics_windows
+    from veomni.data.causal_cosmos3.datasets.pipeline import build_dataset
+
+    cfg = config(roots, "sample_uniform", 0)
+    source = cfg["sources"][1]
+    stats = source["statistics"]
+    stats["provenance"] = {"candidates": {"max_actions": 42}}
+    (roots[1] / "stats.json").write_text(json.dumps(stats))
+    source["statistics"] = "{root}/stats.json"
+    assert len(build_dataset(cfg, tokenize)) > 0
+    with pytest.raises(ValueError, match="source1: statistics max_actions=42, configured 32"):
+        check_statistics_windows(cfg)
+    source["candidates"] = {"max_actions": 42}
+    check_statistics_windows(cfg)
 
 
 @pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
@@ -3010,7 +3044,8 @@ def test_action_evidence_catches_time_shift_and_wrong_numbers(roots):
 
 @pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
 def test_train_mask_guards_cover_rare_state_and_action_separately():
-    from veomni.data.causal_cosmos3.datasets.split import _select_validation, required_train_episodes_for_masks
+    from scripts.causal_cosmos3.datasets.train_coverage import required_train_episodes_for_masks
+    from veomni.data.causal_cosmos3.datasets.split import _select_validation
 
     keys = [("/example", i) for i in range(8)]
     held = sorted(_select_validation(keys, 0.25, 73, 100))

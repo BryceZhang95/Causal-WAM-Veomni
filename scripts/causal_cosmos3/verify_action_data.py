@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import tempfile
 from functools import partial
 from pathlib import Path
@@ -14,7 +15,7 @@ import torch.distributed as dist
 import yaml
 from av.video.reformatter import Interpolation
 
-from veomni.data.causal_cosmos3.datasets.config import load_source_config
+from veomni.data.causal_cosmos3.datasets.dataset import CandidateConfig
 from veomni.data.causal_cosmos3.datasets.pipeline import (
     build_action_dataloader,
     collate_action_pack,
@@ -25,6 +26,35 @@ from veomni.data.causal_cosmos3.datasets.split import split_dataset_config
 from veomni.data.causal_cosmos3.readers.lerobot import ActionColumns
 from veomni.data.causal_cosmos3.transforms.processing import ActionProcessor
 from veomni.data.causal_cosmos3.transforms.tokenization import build_prompt_tokenizer, tokenize_prompt
+
+
+def read_acceptance_sources(path, expected_sha256=None):
+    """Verify a supplied digest on the same native YAML bytes used for acceptance."""
+    content = Path(path).read_bytes()
+    if expected_sha256 is not None and hashlib.sha256(content).hexdigest() != expected_sha256:
+        raise ValueError(f"{path}: source manifest SHA-256 mismatch")
+    return yaml.safe_load(content)
+
+
+def check_statistics_windows(config):
+    """Check recorded sampling parameters for every source during offline acceptance."""
+    for source in config["sources"]:
+        candidates = CandidateConfig(**(config.get("candidates", {}) | source.get("candidates", {})))
+        stats = source["statistics"]
+        if isinstance(stats, str):
+            paths = [stats]
+            if "{root}" in stats:
+                paths = [stats.replace("{root}", root) for root in resolve_source_roots(source)["roots"]]
+            profiles = (json.loads(Path(path).read_bytes()) for path in paths)
+        else:
+            profiles = (stats,)
+        for profile in profiles:
+            measured = profile.get("provenance", {}).get("candidates") or {}
+            for key in ("mode", "max_actions", "start_stride"):
+                expected = measured.get(key)
+                actual = getattr(candidates, key)
+                if expected is not None and expected != actual:
+                    raise ValueError(f"{source['name']}: statistics {key}={expected!r}, configured {actual!r}")
 
 
 def check_window(sample, subset, bounds, columns):
@@ -167,6 +197,7 @@ def check_actions(sample, case, source, geometry, columns):
 def verify_cases(config, cases, tokenize, preview_dir=None):
     if config.get("stage") != "action" or not cases:
         raise ValueError("Expected an action recipe and a nonempty list of evidence cases")
+    check_statistics_windows(config)
     if config.get("validation", {}).get("split_ratio") is not None:
         config, _, _ = split_dataset_config(config)
     sources = {s["name"]: s for s in config["sources"]}
@@ -215,13 +246,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipe", type=Path, default=Path("configs/dit/causal_cosmos3_edge_action.yaml"))
     parser.add_argument("--data.train_path", dest="train_path", type=Path)
+    parser.add_argument("--source-sha256", help="Expected SHA-256 of the native source YAML during acceptance")
     parser.add_argument("--cases", type=Path, required=True, help="YAML list of independently reviewed examples")
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--preview-dir", type=Path)
     args = parser.parse_args()
     recipe = yaml.safe_load(args.recipe.read_text())["data"]
     config = {key: recipe[key] for key in ("stage", "geometry", "candidates", "sample") if key in recipe}
-    config.update(load_source_config(args.train_path or recipe["train_path"]))
+    config.update(read_acceptance_sources(args.train_path or recipe["train_path"], args.source_sha256))
     tokenize = partial(tokenize_prompt, tokenizer=build_prompt_tokenizer(str(args.tokenizer)))
     with tempfile.TemporaryDirectory() as tmp:
         dist.init_process_group("gloo", init_method=f"file://{tmp}/single", rank=0, world_size=1)

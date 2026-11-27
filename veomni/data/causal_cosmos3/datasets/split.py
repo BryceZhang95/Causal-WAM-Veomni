@@ -7,8 +7,6 @@ import math
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 
-import numpy as np
-
 from ..readers.lerobot import ActionColumns, episode_frame_bounds, read_episode_windows, read_metadata
 from .pipeline import resolve_source_roots, source_read_options
 
@@ -33,37 +31,13 @@ def _select_validation(episodes, ratio, seed, max_episodes, keep_in_train=()):
         if len(episodes) >= 2
         else 0
     )
-    available = set(episodes).difference(keep_in_train)
-    if not set(keep_in_train).issubset(episodes) or len(available) < count:
-        raise ValueError("Required train episodes conflict with validation eligibility or quota")
-    ranked = sorted(available, key=lambda item: (_fingerprint([SPLIT_VERSION, seed, *item]), item))
+    if keep_in_train:
+        available = set(episodes).difference(keep_in_train)
+        if not set(keep_in_train).issubset(episodes) or len(available) < count:
+            raise ValueError("Required train episodes conflict with validation eligibility or quota")
+        episodes = available
+    ranked = sorted(episodes, key=lambda item: (_fingerprint([SPLIT_VERSION, seed, *item]), item))
     return set(ranked[:count])
-
-
-def required_train_episodes_for_masks(episode_masks, *, split_ratio, seed, max_episodes_per_source=None):
-    """Choose train guards for one source using its (root, episode) -> boolean channel mask mapping."""
-    capabilities = {}
-    universe = 0
-    shape = None
-    for identity, values in episode_masks.items():
-        mask = np.asarray(values, dtype=bool)
-        if shape is not None and mask.shape != shape:
-            raise ValueError("Episode masks must have a common channel layout")
-        shape = mask.shape
-        bits = int.from_bytes(np.packbits(mask).tobytes(), "little")
-        capabilities[identity] = bits
-        universe |= bits
-    protected = set()
-    while True:
-        held = _select_validation(list(capabilities), split_ratio, seed, max_episodes_per_source, protected)
-        covered = 0
-        for identity in capabilities.keys() - held:
-            covered |= capabilities[identity]
-        missing = universe & ~covered
-        if not missing:
-            return protected
-        # Promote the held-out episode covering the most missing channels; break ties by identity.
-        protected.add(min(held, key=lambda key: (-(capabilities[key] & missing).bit_count(), key)))
 
 
 def split_dataset_config(config):
@@ -141,11 +115,13 @@ def split_dataset_config(config):
                 )
             )
         identities = [(record["root"], ep) for record in root_records for ep in record["eligible_episodes"]]
-        keep = {
-            (str(Path(root).resolve()), episode)
-            for root, ids in source.get("required_train_episodes", {}).items()
-            for episode in ids
-        }
+        keep = ()
+        if stage == "action" and source.get("required_train_episodes"):
+            keep = {
+                (str(Path(root).resolve()), episode)
+                for root, ids in source["required_train_episodes"].items()
+                for episode in ids
+            }
         selected = _select_validation(identities, ratio, seed, max_episodes, keep)
         for record in root_records:
             root = record["root"]

@@ -1,20 +1,20 @@
 # 在 WAM 中接入具身动作数据集
 
-训练侧使用 WAM 的 action 配方，**每个数据集通过 `data.train_path` 选择**。数据侧负责交付 LeRobot v3 数据、WAM 原生数据源 YAML、与训练窗口匹配的统计，以及少量可独立复核的样本。仓库维护读取代码、必要的数据集适配脚本、版本入口和验收样本。视频、Parquet 和全量统计随数据版本存储。
+训练侧使用 WAM 的 action 配方，**每个数据集通过 `data.train_path` 选择**。数据侧负责交付 LeRobot v3 数据、WAM 原生数据源 YAML、与训练窗口匹配的统计，以及少量可独立复核的样本。仓库维护读取代码、必要的数据集适配脚本和验收样本。视频、Parquet 和全量统计随数据版本存储。
 
 ## 训练同事使用 RoboCOIN
 
-在 `configs/dit/causal_cosmos3_edge_action.yaml` 的已有 `data` 节设置 `train_path: configs/data/robocoin_wam32_v1.yaml`，或在现有启动命令上使用同名覆盖。
+在 `configs/dit/causal_cosmos3_edge_action.yaml` 的已有 `data` 节设置 `train_path: /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1/action_datasets.yaml`，或在现有启动命令上使用同名覆盖。
 
 ```text
---data.train_path configs/data/robocoin_wam32_v1.yaml
+--data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1/action_datasets.yaml
 ```
 
 在已激活 WAM 环境的仓库根目录运行如下命令，即可用真实 batch 检查窗口、相机和动作。29 上使用 `causal-wam` 环境以及下列共享 tokenizer。其他节点需要能按发布清单中的路径访问数据与统计。
 
 ```bash
 python -m scripts.causal_cosmos3.verify_action_data \
-  --data.train_path configs/data/robocoin_wam32_v1.yaml \
+  --data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1/action_datasets.yaml \
   --cases configs/data/checks/robocoin_wam32_v1.yaml \
   --tokenizer /mnt/sfs_turbo/public/ckpts/Cosmos/Cosmos3-Edge/text_tokenizer \
   --preview-dir /tmp/wam-action-previews
@@ -45,8 +45,8 @@ export LD_PRELOAD="/mnt/sfs_turbo/public/apps/miniforge3/envs/cosmos-framework-p
 | 框架验收 | 数据集维护者和 WAM 开发者 | 登记少量有区分度的样本，例如裁剪边界、左右腕交换、短集、非零目标偏移。核对期望来自人工审核或独立检查的源文件。 |
 
 1. 已有标准数据时，可直接编写 WAM 原生源 YAML。需要从厂家字段或审核索引导出时，将适配器放在 `scripts/causal_cosmos3/datasets/<dataset>/`。厂商坐标约定、旋转修复和相机判定属于数据侧。通用 loader 使用发布后的确定结果。
-2. 小型源清单可直接提交到 `configs/data/`。大型源清单可随数据版本发布，在仓库提交指向它的 `published_manifest` 文件，记录路径及 `sha256sum` 的完整值。训练与验收都会校验清单内容。路径可为绝对路径或相对该引用文件的路径。摘要只覆盖清单本身，统计或视频内容的完整性由对应数据版本和核验样本负责。
-3. 在 `configs/data/checks/` 登记验收样本，并运行同一个验收命令。把源 YAML、统计版本和例子一起评审。遇到已有源配置无法表达的新语义，再扩展共享代码，并用回归测试覆盖已有数据集。
+2. 小型原生源清单可直接提交到 `configs/data/`，大型清单可随数据版本发布。训练的 `data.train_path` 直接指向原生 YAML。验收可用 `--source-sha256` 校验整份清单的摘要。验收还会逐源检查统计中已记录的采样模式、最大窗口和起点步长是否与有效配方一致。
+3. 在 `configs/data/checks/` 登记验收样本，并运行同一个验收命令。把源 YAML、统计版本和例子一起评审。遇到原生配置无法表达的新读取语义时，给 action dataloader 增加显式可选字段，并用旧数据集验证缺省行为。训练入口保持框架原版。
 
 每个验收样本填写 `source`、`episode`、`observations`、`data_file` 和 `views`。每个逻辑视角给出 feature key、相对根目录的 MP4 路径和该集在 MP4 中的整数起始帧。多个 root 的 source 还要填写 `root`。显式 `columns` 可描述其它物理列和 `target_offset`。默认值与统一 55D 格式一致。可选 `stats_sha256` 锁定统计文件，`probe` 记录一个已知的归一化动作值。当前训练契约为每个窗口、每类张量提供一份维度 mask。验收会检查被读取的真实步是否满足这一条件。验收样本应属于训练选集。启用训练/验证划分时，命令先复用训练入口的划分规则。
 
@@ -70,8 +70,8 @@ sha256sum "$out/action_datasets.yaml"
 
 ## 维护入口
 
-- 训练 CLI 和验收工具共用源清单解析。标准 YAML 直接读取，引用清单先校验内容摘要。[训练入口](../../../tasks/train_causal_cosmos3.py#L26) · [清单解析](../../../veomni/data/causal_cosmos3/datasets/config.py#L9)
+- 训练 CLI 直接读取原生源 YAML。清单摘要和统计采样参数在数据验收阶段校验。[训练入口](../../../tasks/train_causal_cosmos3.py#L25) · [离线验收](../../../scripts/causal_cosmos3/verify_action_data.py#L31)
 - 读取器加载每集的有效观测窗口。T 个动作步需要 T+1 个有效观测，最后一个动作需要有后续观测。[有效窗口](../../../veomni/data/causal_cosmos3/readers/lerobot.py#L172)
-- 验收工具调用训练用的 native dataloader，从独立指定的 MP4 解码首、中、末帧逐像素核对，再按 episode 和本地帧号从 Parquet 读出目标和 mask，复用 WAM 编码核对张量。可用数值探针独立锁定一个结果。[验收入口](../../../scripts/causal_cosmos3/verify_action_data.py#L167)
-- 需要为稀有通道保留训练集号时，适配器可将每集的 state/action 布尔 mask 提交给共享的划分函数。[稀有通道覆盖](../../../veomni/data/causal_cosmos3/datasets/split.py#L43)
+- 验收工具调用训练用的 native dataloader，从独立指定的 MP4 解码首、中、末帧逐像素核对，再按 episode 和本地帧号从 Parquet 读出目标和 mask，复用 WAM 编码核对张量。可用数值探针独立锁定一个结果。[验收入口](../../../scripts/causal_cosmos3/verify_action_data.py#L197)
+- 需要为稀有通道保留训练集号时，适配器根据每集的 state/action 布尔 mask 离线计算需留在训练集的集号。action 的源配置显式提供 `required_train_episodes` 时才会启用保护。[稀有通道覆盖](../../../scripts/causal_cosmos3/datasets/train_coverage.py#L8)
 - RoboCOIN 的源字段与审核索引在数据集适配器中解析。[源清单生成](../../../scripts/causal_cosmos3/datasets/robocoin/prepare_sources.py#L93)

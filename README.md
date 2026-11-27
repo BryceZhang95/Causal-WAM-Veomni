@@ -92,7 +92,7 @@ Causal-WAM-Veomni/
 | 同上 | `sources[].cameras` | 可选；省略时按 OpenWAM 命名规则从 `meta/info.json` 自动选 head/left/right，也可显式覆盖 |
 | 同上 | `sources[].columns` | state、target、mask 列及 `target_offset`；按机器人数据语义配置 |
 
-**接入新的 action 数据集。** 每个数据版本提供原生 WAM 源 YAML，或在仓库提交其路径和 SHA-256。RoboCOIN 已发布版本使用 `--data.train_path configs/data/robocoin_wam32_v1.yaml`。通用验收命令使用真实 batch 对齐审核窗口、相机像素和动作。详见[数据集接入与复核](docs/data/causal_cosmos3/action_dataset_onboarding.md)。
+**接入新的 action 数据集。** 数据供给方提供标准数据和原生 WAM 源 YAML。现有配置无法表达的读取语义可通过可选字段扩展 dataloader，旧配置沿用原行为。RoboCOIN 已发布版本使用 `--data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1/action_datasets.yaml`。通用验收命令使用真实 batch 对齐审核窗口、相机像素和动作。详见[数据集接入与复核](docs/data/causal_cosmos3/action_dataset_onboarding.md)。
 
 数据 YAML 只配置 `sampling / validation / sources`；`stage / geometry / candidates / sample` 在 DiT YAML 的 `data` 块中配置。入口函数组装完整数据配置后显式传给 Trainer；输出目录的 `dataset_config.yaml` 保存组装结果，`veomni_cli.yaml` 保存框架参数。
 
