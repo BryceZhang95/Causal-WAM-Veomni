@@ -2959,3 +2959,86 @@ def test_validation_keeps_rare_schema_in_training():
     assert original - required <= held
     with pytest.raises(ValueError, match="eligibility or quota"):
         _select_validation(episodes, 0.2, 73, 100, episodes)
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+def test_published_source_manifest_through_training_cli(training_yaml, tmp_path):
+    import hashlib
+
+    from tasks.train_causal_cosmos3 import parse_causal_cosmos3_args
+
+    source = tmp_path / "sources.yaml"
+    data = source.read_bytes()
+    published = tmp_path / "published.yaml"
+    published.write_bytes(data)
+    source.write_text(
+        yaml.safe_dump({"published_manifest": {"path": published.name, "sha256": hashlib.sha256(data).hexdigest()}})
+    )
+    _, config = parse_causal_cosmos3_args([str(training_yaml)])
+    assert config["sources"] == yaml.safe_load(data)["sources"]
+    published.write_bytes(data + b"\n")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        parse_causal_cosmos3_args([str(training_yaml)])
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+def test_action_evidence_catches_time_shift_and_wrong_numbers(roots):
+    from scripts.causal_cosmos3.verify_action_data import check_actions, check_window
+    from veomni.data.causal_cosmos3.readers.lerobot import ActionColumns
+
+    root = roots[0]
+    path = root / "data/chunk-000/file-000.parquet"
+    t = pq.read_table(path)
+    t = t.append_column("frame_index", pa.array(range(len(t)))).append_column("episode_index", pa.array([17] * len(t)))
+    pq.write_table(t, path, row_group_size=11)
+    columns = ActionColumns(target="state_unified", target_mask="mask_state", target_offset=1)
+    (root / "bounds.jsonl").write_text('{"episode_index":17,"window":[4,31]}\n')
+    ds = dataset(
+        root, columns=columns, episode_window_index="bounds.jsonl", candidates=CandidateConfig(max_actions=32)
+    )
+    sample = ds.make_sample(0, mode="policy", history=1)
+    source = dict(statistics=statistics())
+    case = dict(data_file=str(path.relative_to(root)), observations=[4, 31], target_equals_next_state=True)
+    check_window(sample, ds, case["observations"], columns)
+    check_actions(sample, case, source, ds.geometry, columns)
+    with pytest.raises(AssertionError):
+        check_window(sample, ds, [5, 31], columns)
+    sample["action"][0, 0] += 0.1
+    with pytest.raises(AssertionError, match="action"):
+        check_actions(sample, case, source, ds.geometry, columns)
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+def test_train_mask_guards_cover_rare_state_and_action_separately():
+    from veomni.data.causal_cosmos3.datasets.split import _select_validation, required_train_episodes_for_masks
+
+    keys = [("/example", i) for i in range(8)]
+    held = sorted(_select_validation(keys, 0.25, 73, 100))
+    masks = {k: [[True, False], [True, False]] for k in keys}
+    masks[held[0]][0][1] = True
+    masks[held[1]][1][1] = True
+    guards = required_train_episodes_for_masks(masks, split_ratio=0.25, seed=73, max_episodes_per_source=100)
+    assert guards == set(held)
+    new_held = _select_validation(keys, 0.25, 73, 100, guards)
+    assert not new_held & guards and len(new_held) == len(held)
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+def test_robocoin_adapter_rejects_reviewed_camera_offset_drift(roots):
+    from scripts.causal_cosmos3.datasets.robocoin.prepare_sources import camera_roles
+
+    root = roots[0]
+    info = json.loads((root / "meta/info.json").read_text())
+    path = next((root / "meta/episodes").glob("*/*.parquet"))
+    table = (
+        pq.read_table(path)
+        .append_column("length", pa.array([75]))
+        .append_column("videos/cam/frame_offset", pa.array([0]))
+    )
+    pq.write_table(table, path)
+    view = {"path": "videos/cam/0/0.mp4", "frame_offset": 0}
+    rows = {17: {"window": [2, 71], "views": [view, None, None]}}
+    assert camera_roles(root, rows, info) == {"head": "cam"}
+    view["frame_offset"] = 1
+    with pytest.raises(ValueError, match="reviewed cameras"):
+        camera_roles(root, rows, info)

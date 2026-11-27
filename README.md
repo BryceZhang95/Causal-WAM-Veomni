@@ -92,9 +92,7 @@ Causal-WAM-Veomni/
 | 同上 | `sources[].cameras` | 可选；省略时按 OpenWAM 命名规则从 `meta/info.json` 自动选 head/left/right，也可显式覆盖 |
 | 同上 | `sources[].columns` | state、target、mask 列及 `target_offset`；按机器人数据语义配置 |
 
-**29 上的 RoboCOIN action 数据。** 使用 `--data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1/action_datasets.yaml`。该清单包含审核后的相机角色、episode 范围和每库统计文件。配套验收结果在同目录的 `acceptance.json` 和 `live_batch.json`。
-
-`sources[].read.episode_window_index` 可以指向各 LeRobot 根目录下的 JSONL。每行包含 `episode_index` 及左闭右开的观测帧区间 `window: [lo, hi]`。只从索引内的集和帧生成候选窗，最后一个真实动作需要在区间内有后续观测。`sources[].required_train_episodes` 可按绝对根路径指定需保留在训练集的集号，使少见的有效槽位有训练统计。RoboCOIN 配方采用同帧 `action_unified`、32 步块相对编码和 160 步滑窗。变更窗口长度、起点步长或块长后需要重新拟合统计。
+**接入新的 action 数据集。** 每个数据版本提供原生 WAM 源 YAML，或在仓库提交其路径和 SHA-256。RoboCOIN 已发布版本使用 `--data.train_path configs/data/robocoin_wam32_v1.yaml`。通用验收命令使用真实 batch 对齐审核窗口、相机像素和动作。详见[数据集接入与复核](docs/data/causal_cosmos3/action_dataset_onboarding.md)。
 
 数据 YAML 只配置 `sampling / validation / sources`；`stage / geometry / candidates / sample` 在 DiT YAML 的 `data` 块中配置。入口函数组装完整数据配置后显式传给 Trainer；输出目录的 `dataset_config.yaml` 保存组装结果，`veomni_cli.yaml` 保存框架参数。
 

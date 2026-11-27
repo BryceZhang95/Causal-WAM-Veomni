@@ -1,0 +1,4 @@
+# Published source YAML with the audited cameras, episode windows, split policy and per-source statistics.
+published_manifest:
+  path: /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1/action_datasets.yaml
+  sha256: ecf2467471b7c396222d2969195ca7763fbddf72677ad1db3fc6f8338fbddb38
