@@ -36,6 +36,54 @@ export LD_PRELOAD="/mnt/sfs_turbo/public/apps/miniforge3/envs/cosmos-framework-p
 
 三集全部通过时末行显示 `PASS 3 real action batches`。PNG 是 batch 实际输入的第一帧，三视角布局为上方头部、左下左腕、右下右腕。训练侧直接使用已编码的 `sample["action"]`。监督位置为 `action_valid_steps[:, None] & action_mask[None, :]`。本版每 32 步重设锚点，使用同一行的 `action_unified`，数据侧已完成发布方动作与替代目标的选择。
 
+## 首尾裁剪如何进入 WAM
+
+数据发布时，每集在原始帧坐标上登记一段连续的有效观测 `[lo, hi)`。RoboCOIN 从首帧向后、从末帧向前，分别检查 state 和 action 中有效的臂关节、手指与夹爪。关节和手指相对端点的容差为 0.005 rad，夹爪为本集该通道有效范围的 1%。两路共同连续静止满 1 秒才裁，并在活动边界外留下 0.3 秒。首尾重叠时保留整集。这个规则衡量手臂和手部的静止，单靠它无法判断相机、底盘或场景中的物体是否在动。
+
+原版 WAM 先枚举每集合法的候选起点。抽中起点后，`plan_read_window` 算实际文件位置与补齐长度，`make_sample` 调用 `read_window` 读动作、状态和视频，再按原配方编码和组包。提供 `episode_window_index` 后，候选窗口改在审核区间中枚举，帧号继续使用 episode 的原始坐标。固定步长的起点序列以“首起点、步数、窗口个数”存储，采样时解出原起点。普通数据源继续使用原有枚举方式。
+
+当前配方一次读最多 160 步动作、起点间距 1 帧，每 32 步组成一个块。对起点 `s` 的 `T` 个有效步，读取 `state_unified[s:s+T+1]`、`action_unified[s:s+T]`，相机在同一时间轴取帧。目标列已经对齐，`target_offset=0`。例如关抽屉第 3 集有 230 帧，审核区间为 `[53,230)`。可抽 17 个完整窗口，起点为 53 至 69。最后一个窗口读 69 至 228 行动作，终点观测是 229。AIRBOT 摆放海绵和蛋糕第 2 集保留 `[0,148)`，147 个真实动作步补到 160，末尾 13 步由时间 mask 排除，视频补齐复用最后一个真实画面。短窗口只补至最近的 32 的倍数。
+
+实测 AI2 整理茶具第 229 集共 731 帧，审核区间为 `[36,594)`。打开和关闭审核索引，分别指定同一原帧起点 36 和 433。两个边界窗口的 RGB、时间戳、state、action、mask、32 步锚点与文本 token 逐元素一致。
+
+## 按 mask 选择训练全集或子集
+
+训练侧只改 `data.train_path`。全量使用上面的 `wam32-publisher-first-v1/action_datasets.yaml`。分类清单在同级目录 `wam32-mask-profiles-v1/`。以下为互斥分类，分母为 WAM 的 178,776 集，含固定训练与验证两部分。表中每集计一次。实际训练按候选窗口采样。
+
+| 条件（需要 state、action 在有效区间共同支持） | 配置文件 | 训练集 | 验证集 |
+| --- | --- | ---: | ---: |
+| 双臂关节、完整位姿、双夹爪 | `dual_pose_gripper.yaml` | 91,614 | 4,908 |
+| 双臂关节、完整位姿、双灵巧手 | `dual_pose_hand.yaml` | 13,567 | 739 |
+| 双臂关节、完整位姿，手部无共同监督 | `dual_pose_no_tool.yaml` | 17,664 | 1,060 |
+| 双臂关节、仅 XYZ、双夹爪 | `dual_position_gripper.yaml` | 6,517 | 348 |
+| 双臂关节、仅 XYZ、双灵巧手 | `dual_position_hand.yaml` | 9,017 | 465 |
+| 双臂关节、仅 XYZ，手部无共同监督 | `dual_position_no_tool.yaml` | 1,069 | 58 |
+| 单臂关节、仅 XYZ、同侧夹爪 | `single_position_gripper.yaml` | 14,741 | 815 |
+| 单臂关节、仅 XYZ、同侧灵巧手 | `single_position_hand.yaml` | 11,548 | 635 |
+| 单臂关节、仅 XYZ，手部无共同监督 | `single_position_no_tool.yaml` | 3,316 | 190 |
+| 双臂都有完整关节，其余通道左右不对称 | `mixed.yaml` | 476 | 29 |
+
+还提供三份合并清单。`dual_pose.yaml` 包含双臂完整位姿的三行，`dual_position.yaml` 包含双臂都仅有 XYZ 的三行，`single_position.yaml` 包含单臂的三行。位姿要求 XYZ 和四元数全部有效。关节按本体声明的 6 或 7 轴检查，灵巧手要求同侧 6 个手部槽位齐全。“单臂”指共同可监督的臂数。腰、头和底盘不参与分组，各集仍保留其原始 mask。
+
+这些配置按集选择，保留全部选中样本的原有模态和 mask。每集仍属于父发布版原定的训练或验证分区，归一化沿用相同的父训练集统计，适合只改变数据选择的对照实验。筛选清单在每个 root 的 `episodes` 中明确列出 `train` 和 `validation` 集号。旧版 WAM 会拒绝这种清单。
+
+例如，训练时只取双臂完整位姿且有双夹爪的数据，在原启动命令中设置：
+
+```text
+--data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-mask-profiles-v1/dual_pose_gripper.yaml
+```
+
+数据同事可离线用下列命令组合任意分类。一次列出多个分类表示取并集，输出供训练直接读取。训练侧只需要生成后的 YAML。
+
+```bash
+release=/mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1
+profiles=/mnt/sfs_turbo/public/datasets/robocoin/control/wam32-mask-profiles-v1
+python -m scripts.causal_cosmos3.datasets.robocoin.mask_profiles \
+  --release "$release" --index "$profiles/index.json" \
+  --profiles dual_pose_gripper dual_position_gripper \
+  --output /tmp/robocoin-dual-gripper.yaml
+```
+
 ## 数据同事接入下一个数据集
 
 | 交付项 | 由谁维护 | 必须明确的内容 |

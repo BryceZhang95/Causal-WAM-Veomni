@@ -3077,3 +3077,44 @@ def test_robocoin_adapter_rejects_reviewed_camera_offset_drift(roots):
     view["frame_offset"] = 1
     with pytest.raises(ValueError, match="reviewed cameras"):
         camera_roles(root, rows, info)
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+def test_profile_subset_inherits_parent_split(roots):
+    for root in roots:
+        add_split_episodes(root, 10)
+    cfg = config(roots, "sample_uniform", 0)
+    cfg["validation"] = dict(split_ratio=0.2, seed=73)
+    parent = {row["root"]: row for row in split_dataset_config(cfg)[2]["roots"]}
+    # This slice has a source entirely in validation and one entirely in training.
+    for i, src in enumerate(cfg["sources"]):
+        (root,) = src["roots"]
+        ids = parent[root]["validation_episodes" if i == 0 else "train_episodes"][:1]
+        src["episodes"] = {root: {"train": [] if i == 0 else ids, "validation": ids if i == 0 else []}}
+    train, val, child = split_dataset_config(cfg)
+    assert (child["train_count"], child["validation_count"]) == (1, 1)
+    assert [src["name"] for src in train["sources"]] == ["source1"]
+    assert [src["name"] for src in val["sources"]] == ["source0"]
+    for row in child["roots"]:
+        for key in ("train_episodes", "validation_episodes"):
+            assert set(row[key]) <= set(parent[row["root"]][key])
+    cfg["sources"][0]["episodes"][str(roots[0])]["train"] = list(val["sources"][0]["episodes"][str(roots[0])])
+    with pytest.raises(ValueError, match="unique across both partitions"):
+        split_dataset_config(cfg)
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+def test_mask_profile_arm_tool_and_rotation_groups():
+    from scripts.causal_cosmos3.datasets.robocoin.mask_profiles import classify
+
+    joints6 = 63 | (63 << 7)
+    xyz = (7 << 14) | (7 << 21)
+    quat = (15 << 17) | (15 << 24)
+    grips = 3 << 28
+    hands = 4095 << 30
+    assert classify(joints6 | xyz | quat | grips, [6, 6]) == "dual_pose_gripper"
+    assert classify(joints6 | xyz | quat, [6, 6]) == "dual_pose_no_tool"
+    assert classify(joints6 | xyz | hands, [6, 6]) == "dual_position_hand"
+    assert classify(63 | (7 << 14), [6, 6]) == "single_position_no_tool"
+    assert classify(joints6 | (7 << 14), [6, 6]) == "mixed"
+    assert classify(joints6 | xyz | quat | grips, [7, 7]) == "mixed"
