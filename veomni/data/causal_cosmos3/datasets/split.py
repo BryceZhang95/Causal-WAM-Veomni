@@ -5,8 +5,9 @@ import hashlib
 import json
 import math
 from decimal import ROUND_CEILING, Decimal
+from pathlib import Path
 
-from ..readers.lerobot import ActionColumns, episode_frame_bounds, read_metadata
+from ..readers.lerobot import ActionColumns, episode_frame_bounds, read_episode_windows, read_metadata
 from .pipeline import resolve_source_roots, source_read_options
 
 
@@ -19,7 +20,7 @@ def _fingerprint(value):
     return hashlib.sha256(serialized.encode()).hexdigest()
 
 
-def _select_validation(episodes, ratio, seed, max_episodes):
+def _select_validation(episodes, ratio, seed, max_episodes, keep_in_train=()):
     """Select a quota from physical episode identities without consuming RNG."""
     count = (
         min(
@@ -30,7 +31,10 @@ def _select_validation(episodes, ratio, seed, max_episodes):
         if len(episodes) >= 2
         else 0
     )
-    ranked = sorted(episodes, key=lambda item: (_fingerprint([SPLIT_VERSION, seed, *item]), item))
+    available = set(episodes).difference(keep_in_train)
+    if not set(keep_in_train).issubset(episodes) or len(available) < count:
+        raise ValueError("Required train episodes conflict with validation eligibility or quota")
+    ranked = sorted(available, key=lambda item: (_fingerprint([SPLIT_VERSION, seed, *item]), item))
     return set(ranked[:count])
 
 
@@ -73,11 +77,19 @@ def split_dataset_config(config):
             if root in seen:
                 raise ValueError(f"Automatic episode split requires unique roots across sources: {root}")
             seen.add(root)
-            selection = source_read_options(source, root).get("episodes")
+            read_options = source_read_options(source, root)
+            selection = read_options.get("episodes")
+            reviewed = (
+                read_episode_windows(root, read_options.get("episode_window_index")) if stage == "action" else None
+            )
             _, metadata = read_metadata(root)
             known = set(map(int, metadata["episode_index"]))
             if selection is not None and (unknown := set(selection) - known):
                 raise ValueError(f"Unknown episodes in {root}: {sorted(unknown)}")
+            if reviewed is not None:
+                if not reviewed.keys() <= known or (selection is not None and not set(selection) <= reviewed.keys()):
+                    raise ValueError(f"Episode selection conflicts with the approved index in {root}")
+                known = set(reviewed)
             selected = known if selection is None else set(selection)
             eligible, excluded = [], []
             for episode, start, stop in zip(
@@ -86,7 +98,9 @@ def split_dataset_config(config):
                 episode, length = int(episode), int(stop - start)
                 if episode not in selected:
                     continue
-                first, stop = episode_frame_bounds(length, columns=columns)
+                first, stop = episode_frame_bounds(
+                    length, columns=columns, window=reviewed[episode] if reviewed is not None else None
+                )
                 available = stop - first - 1
                 (eligible if available >= 1 else excluded).append(episode)
             eligible.sort()
@@ -99,7 +113,12 @@ def split_dataset_config(config):
                 )
             )
         identities = [(record["root"], ep) for record in root_records for ep in record["eligible_episodes"]]
-        selected = _select_validation(identities, ratio, seed, max_episodes)
+        keep = {
+            (str(Path(root).resolve()), episode)
+            for root, ids in source.get("required_train_episodes", {}).items()
+            for episode in ids
+        }
+        selected = _select_validation(identities, ratio, seed, max_episodes, keep)
         for record in root_records:
             root = record["root"]
             record["validation_episodes"] = [ep for ep in record["eligible_episodes"] if (root, ep) in selected]

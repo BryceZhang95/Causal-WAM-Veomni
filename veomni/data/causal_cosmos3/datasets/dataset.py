@@ -13,7 +13,15 @@ import pyarrow.parquet as pq
 import torch
 from torch.utils.data import ConcatDataset, Dataset, IterableDataset, get_worker_info
 
-from ..readers.lerobot import ActionColumns, episode_frame_bounds, plan_window, read_info, read_metadata, read_window
+from ..readers.lerobot import (
+    ActionColumns,
+    episode_frame_bounds,
+    plan_window,
+    read_episode_windows,
+    read_info,
+    read_metadata,
+    read_window,
+)
 from ..transforms.layout import (
     VIEW_DESCRIPTION,
     VIEW_ROLES,
@@ -190,18 +198,30 @@ class LeRobotDataset(Dataset, ABC):
         """所有模式统一展开窗口索引：一行一个窗口，提前确定起点、有效步数和文本。"""
         ids = self.episodes["episode_index"]
         records = []
+        reviewed = getattr(self, "reviewed_windows", None)
+        self.window_runs = None
         selected = None if selected is None else set(selected)
         if selected is not None and (unknown := selected - set(map(int, ids))):
             raise ValueError(f"Unknown episodes in {self.root}: {sorted(unknown)}")
+        if reviewed is not None:
+            known = set(map(int, ids))
+            if not reviewed.keys() <= known or (selected is not None and not selected <= reviewed.keys()):
+                raise ValueError(f"Episode selection conflicts with the approved index in {self.root}")
+            if selected is None:
+                selected = set(reviewed)
         self.selected_episodes = set(map(int, ids)) if selected is None else selected
         c = self.candidates
+        compact = reviewed is not None and c.mode == "frame_window" and c.max_actions != -1
         for i, ep in enumerate(ids):
             # selected 使用真实 episode 编号；窗口中保存的 i 是元数据行号。
             if selected is not None and int(ep) not in selected:
                 continue
             length = int(self.episodes["dataset_to_index"][i] - self.episodes["dataset_from_index"][i])
             # 子类限定合法范围；公共枚举保留 N 个间隔对应 N+1 帧的语义。
-            first, stop = self._episode_bounds(length)
+            if reviewed is None:
+                first, stop = self._episode_bounds(length)
+            else:
+                first, stop = episode_frame_bounds(length, columns=self.columns, window=reviewed[int(ep)])
             available = stop - first - 1
             if available < 1:
                 continue
@@ -210,6 +230,9 @@ class LeRobotDataset(Dataset, ABC):
                 frame_intervals = min(available, c.max_actions)
                 # 长 episode 只生成容得下的完整窗口；短 episode 保留一个有效短窗口。
                 window_count = max(1, (available - c.max_actions) // c.start_stride + 1)
+                if compact:
+                    records.append((i, first, frame_intervals, window_count))
+                    continue
                 for k in range(window_count):
                     start = first + k * c.start_stride
                     records.append((i, start, frame_intervals, self._subtask_text_id(i, start)))
@@ -230,13 +253,19 @@ class LeRobotDataset(Dataset, ABC):
                     records.append((i, start, frame_intervals, int(text_id)))
         # 所有模式只登记真实范围；block 补齐由 plan_window/read_window 统一处理。
         # 每行 [episode 元数据行号, 实际起点, 有效原始帧间隔数, 文本编号]；不存视频或 action 内容。
-        self.windows = np.asarray(records, dtype=np.int64).reshape(-1, 4)
-        if not len(self.windows):
+        indexes = np.asarray(records, dtype=np.int64).reshape(-1, 4)
+        if compact:
+            # One run per episode keeps large frame-stride-one sources practical in each worker.
+            self.window_runs = indexes
+            self.run_ends = np.cumsum(indexes[:, 3])
+        else:
+            self.windows = indexes
+        if not len(indexes):
             raise ValueError(f"No legal candidates in {self.root}")
 
     def __len__(self):
         # 返回候选窗口总数，不是 episode 数或原始帧数。
-        return len(self.windows)
+        return int(self.run_ends[-1]) if self.window_runs is not None else len(self.windows)
 
     def get_window_metadata(self, index):
         """Resolve one candidate to episode metadata, start, real intervals and caption."""
@@ -245,7 +274,14 @@ class LeRobotDataset(Dataset, ABC):
         if not 0 <= index < len(self):
             raise IndexError(index)
         # index 直接对应一个窗口，各模式在此使用相同的读取逻辑。
-        episode_row, start, frame_intervals, text_id = map(int, self.windows[index])
+        if self.window_runs is None:
+            episode_row, start, frame_intervals, text_id = map(int, self.windows[index])
+        else:
+            run = int(np.searchsorted(self.run_ends, index, side="right"))
+            episode_row, first, frame_intervals, _ = map(int, self.window_runs[run])
+            local = index - (int(self.run_ends[run - 1]) if run else 0)
+            start = first + local * self.candidates.start_stride
+            text_id = self._subtask_text_id(episode_row, start)
         # 从按列存储的元数据中取出当前 episode，供 plan_window 计算文件位置。
         ep = {c: v[episode_row].item() for c, v in self.episodes.items()}
         return ep, start, frame_intervals, self.texts[text_id]
@@ -350,6 +386,7 @@ class ActionDataset(LeRobotDataset):
         resolution="256",
         viewpoint="concat_view",
         columns=None,
+        episode_window_index=None,
         candidates=None,
         geometry=None,
         seed=0,
@@ -366,9 +403,14 @@ class ActionDataset(LeRobotDataset):
     ):
         self.processor = processor
         self.columns = columns or ActionColumns()
+        self.reviewed_windows = read_episode_windows(root, episode_window_index)
         self.geometry = geometry or Geometry()
         candidates = candidates or CandidateConfig()
         candidates.validate(self.geometry)
+        for key in ("mode", "max_actions", "start_stride"):
+            measured = getattr(processor, "statistics_candidates", {}).get(key)
+            if measured is not None and measured != getattr(candidates, key):
+                raise ValueError(f"Statistics {key} differs from the configured sampling windows")
         for key, value in {
             "actions_per_block": self.geometry.actions_per_block,
             "video_stride": self.geometry.video_stride,

@@ -2925,3 +2925,37 @@ def test_inference_exports_measured_gt_before_normalization_clipping(roots, monk
     )
     assert sample["action"][:, 0].eq(1.5).all()
     torch.testing.assert_close(sample["ground_truth_actions"][:, 0], torch.arange(1, 33, dtype=torch.float32))
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+@pytest.mark.parametrize("mode", ["frame_window", "segmented"])
+def test_reviewed_observation_window_precedes_sampling(roots, mode):
+    root = roots[0]
+    index = root / "meta/review.jsonl"
+    index.write_text(json.dumps({"episode_index": 17, "window": [8, 43]}) + "\n")
+    candidates = CandidateConfig(mode=mode, max_actions=32, use_subtask=False)
+    ds = dataset(root, candidates=candidates, episode_window_index="meta/review.jsonl")
+    starts = [ds.get_window_metadata(i)[1:3] for i in range(len(ds))]
+    expected = [(8, 32), (9, 32), (10, 32)] if mode == "frame_window" else [(8, 32), (10, 32)]
+    assert starts == expected
+    for i in range(len(ds)):
+        plan, _, _ = ds.plan_read_window(i)
+        assert 8 <= plan.start and plan.start + plan.real_actions < 43
+    index.write_text(json.dumps({"episode_index": 17, "window": [8, 10000]}) + "\n")
+    with pytest.raises(ValueError, match="exceeds episode length"):
+        dataset(root, candidates=candidates, episode_window_index="meta/review.jsonl")
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+def test_validation_keeps_rare_schema_in_training():
+    from veomni.data.causal_cosmos3.datasets.split import _select_validation
+
+    episodes = [("root", i) for i in range(10)]
+    original = _select_validation(episodes, 0.2, 73, 100)
+    required = {min(original)}
+    held = _select_validation(episodes, 0.2, 73, 100, required)
+    assert len(held) == len(original) == 2
+    assert held.isdisjoint(required)
+    assert original - required <= held
+    with pytest.raises(ValueError, match="eligibility or quota"):
+        _select_validation(episodes, 0.2, 73, 100, episodes)
