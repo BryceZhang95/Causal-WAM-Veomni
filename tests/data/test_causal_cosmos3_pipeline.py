@@ -3118,3 +3118,19 @@ def test_mask_profile_arm_tool_and_rotation_groups():
     assert classify(63 | (7 << 14), [6, 6]) == "single_position_no_tool"
     assert classify(joints6 | (7 << 14), [6, 6]) == "mixed"
     assert classify(joints6 | xyz | quat | grips, [7, 7]) == "mixed"
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+@pytest.mark.parametrize("maximum", [32, -1])
+def test_reviewed_subtasks_fall_back_to_episode_task(roots, maximum):
+    root = roots[0]
+    # The labelled subtask ends at 20: a single shared observation cannot supervise an action.
+    annotations = dict(episode_index=17, action_config=[dict(start_frame=0, end_frame=20, action_text="first")])
+    (root / "meta/episodes.jsonl").write_text(json.dumps(annotations))
+    index = root / "meta/review.jsonl"
+    candidates = CandidateConfig(mode="segmented", max_actions=maximum)
+    for lo, expected in ((20, (20, 12, "")), (16, (16, 4, "first"))):
+        index.write_text(json.dumps({"episode_index": 17, "window": [lo, 33]}))
+        ds = dataset(root, candidates=candidates, episode_window_index="meta/review.jsonl")
+        assert len(ds) == 1
+        assert ds.get_window_metadata(0)[1:] == expected

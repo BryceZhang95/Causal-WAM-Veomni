@@ -7,7 +7,13 @@ import math
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 
-from ..readers.lerobot import ActionColumns, episode_frame_bounds, read_episode_windows, read_metadata
+from ..readers.lerobot import (
+    ActionColumns,
+    episode_frame_bounds,
+    read_episode_windows,
+    read_metadata,
+    select_episode_ids,
+)
 from .pipeline import resolve_source_roots, source_read_options
 
 
@@ -107,14 +113,7 @@ def split_dataset_config(config):
                 read_episode_windows(root, read_options.get("episode_window_index")) if stage == "action" else None
             )
             _, metadata = read_metadata(root)
-            known = set(map(int, metadata["episode_index"]))
-            if selection is not None and (unknown := set(selection) - known):
-                raise ValueError(f"Unknown episodes in {root}: {sorted(unknown)}")
-            if reviewed is not None:
-                if not reviewed.keys() <= known or (selection is not None and not set(selection) <= reviewed.keys()):
-                    raise ValueError(f"Episode selection conflicts with the approved index in {root}")
-                known = set(reviewed)
-            selected = known if selection is None else set(selection)
+            selected = select_episode_ids(root, metadata["episode_index"], selection, reviewed)
             eligible, excluded = [], []
             for episode, start, stop in zip(
                 metadata["episode_index"], metadata["dataset_from_index"], metadata["dataset_to_index"], strict=True
