@@ -2947,6 +2947,39 @@ def test_reviewed_observation_window_precedes_sampling(roots, mode):
 
 
 @pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+@pytest.mark.parametrize(
+    "target_offset, expected",
+    [
+        (0, [(17, 8, 32), (17, 12, 32), (17, 16, 32), (29, 3, 7)]),
+        (2, [(17, 8, 32), (17, 12, 32), (29, 3, 6)]),
+        (-2, [(17, 10, 32), (17, 14, 32), (29, 5, 5)]),
+    ],
+)
+def test_reviewed_starts_reach_reader_in_original_episode_frames(roots, target_offset, expected):
+    from veomni.data.causal_cosmos3.readers.lerobot import ActionColumns
+
+    root = roots[0]
+    path = root / "meta/episodes/chunk-000/file-000.parquet"
+    episodes = pq.read_table(path).to_pylist()
+    episodes.append(dict(episodes[0], episode_index=29, dataset_from_index=175, dataset_to_index=216))
+    pq.write_table(pa.Table.from_pylist(episodes), path)
+    (root / "meta/review.jsonl").write_text(
+        '{"episode_index": 17, "window": [8, 49]}\n{"episode_index": 29, "window": [3, 11]}\n'
+    )
+    ds = dataset(
+        root,
+        columns=ActionColumns(target_offset=target_offset),
+        candidates=CandidateConfig(max_actions=32, start_stride=4),
+        episode_window_index="meta/review.jsonl",
+    )
+    plans = [ds.plan_read_window(i)[0] for i in range(len(ds))]
+    assert [(w.episode, w.start, w.real_actions) for w in plans] == expected
+    for w in plans:
+        ep_start = ds.episodes["data/file_from_offset"][ds.episodes["episode_index"] == w.episode].item()
+        assert w.row_start == ep_start + w.start
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
 def test_validation_keeps_rare_schema_in_training():
     from veomni.data.causal_cosmos3.datasets.split import _select_validation
 

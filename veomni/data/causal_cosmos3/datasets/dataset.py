@@ -78,6 +78,10 @@ class LeRobotDataset(Dataset, ABC):
     No action columns, processor or geometry are required by this base.
     """
 
+    # ActionDataset 可配置审核索引，并提供动作列以检查目标帧偏移。
+    episode_window_index = None
+    reviewed_windows = None
+
     def __init__(
         self,
         root,
@@ -196,20 +200,23 @@ class LeRobotDataset(Dataset, ABC):
         return 0
 
     def _build_windows(self, selected):
-        """审核过的定长滑窗按集存储，其余候选逐窗登记。"""
+        """按集内原始帧号建立候选索引，抽样后再读取 Parquet 和视频。"""
         ids = self.episodes["episode_index"]
         records = []
-        reviewed = getattr(self, "reviewed_windows", None)
+        if self.episode_window_index is not None:
+            self.reviewed_windows = read_episode_windows(self.root, self.episode_window_index)
+        reviewed = self.reviewed_windows
         self.window_runs = None
         self.selected_episodes = select_episode_ids(self.root, ids, selected, reviewed)
         c = self.candidates
-        compact = reviewed is not None and c.mode == "frame_window" and c.max_actions != -1
+        sliding = c.mode == "frame_window" and c.max_actions != -1
+        compact = reviewed is not None and sliding
         for i, ep in enumerate(ids):
             # selected 使用真实 episode 编号；窗口中保存的 i 是元数据行号。
             if int(ep) not in self.selected_episodes:
                 continue
             length = int(self.episodes["dataset_to_index"][i] - self.episodes["dataset_from_index"][i])
-            # 子类限定合法范围；公共枚举保留 N 个间隔对应 N+1 帧的语义。
+            # [first, stop) 是可用的集内观测帧范围，动作目标有偏移时还需收紧边界。
             if reviewed is None:
                 first, stop = self._episode_bounds(length)
             else:
@@ -217,17 +224,16 @@ class LeRobotDataset(Dataset, ABC):
             available = stop - first - 1
             if available < 1:
                 continue
-            if c.mode == "frame_window" and c.max_actions != -1:
-                # 按固定步长展开滑窗，可跨子任务边界；文本只由窗口起点决定。
+            if sliding:
                 frame_intervals = min(available, c.max_actions)
-                # 长 episode 只生成容得下的完整窗口；短 episode 保留一个有效短窗口。
-                window_count = max(1, (available - c.max_actions) // c.start_stride + 1)
+                # 从 s 读 T 步动作，最后一帧观测是 s + T，最晚只能到 stop - 1。
+                last_start = stop - 1 - frame_intervals
+                starts = range(first, last_start + 1, c.start_stride)
                 if compact:
-                    records.append((i, first, frame_intervals, window_count))
-                    continue
-                for k in range(window_count):
-                    start = first + k * c.start_stride
-                    records.append((i, start, frame_intervals, self._subtask_text_id(i, start)))
+                    records.append((i, starts.start, frame_intervals, len(starts)))
+                else:
+                    for start in starts:
+                        records.append((i, start, frame_intervals, self._subtask_text_id(i, start)))
                 continue
             # segmented 或不限长度时按 subtask 取范围；没有合法 subtask 时使用整个 episode。
             segments = [
@@ -398,7 +404,7 @@ class ActionDataset(LeRobotDataset):
     ):
         self.processor = processor
         self.columns = columns or ActionColumns()
-        self.reviewed_windows = read_episode_windows(root, episode_window_index)
+        self.episode_window_index = episode_window_index
         self.geometry = geometry or Geometry()
         candidates = candidates or CandidateConfig()
         candidates.validate(self.geometry)
