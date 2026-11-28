@@ -4,21 +4,22 @@
 
 ## 训练同事使用 RoboCOIN
 
-在 `configs/dit/causal_cosmos3_edge_action.yaml` 的已有 `data` 节设置 `train_path: /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-episode-targets-v2/action_datasets.yaml`，或在现有启动命令上使用同名覆盖。
+在 29 上，action 配方默认读取 `/mnt/sfs_turbo/public/datasets/robocoin/control/wam32-mask-profiles-v2/dual_pose.yaml`，覆盖双臂关节和双侧末端完整位姿，共 140,332 集训练、7,680 集验证。直接读取配方或启动 `train_action.sh` 都使用此默认值。选择其他数据时，用 `--data.train_path` 覆盖；启动脚本也接受 `DATA_CONFIG`，显式 CLI 参数优先。使用全量数据的覆盖项如下。
 
 ```text
 --data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-episode-targets-v2/action_datasets.yaml
 ```
 
-在已激活 WAM 环境的仓库根目录运行如下命令，即可用真实 batch 检查窗口、相机和动作。29 上使用 `causal-wam` 环境以及下列共享 tokenizer。其他节点需要能按发布清单中的路径访问数据与统计。
+在已激活 WAM 环境的仓库根目录运行如下命令，即可通过默认配方取真实 batch 检查窗口、相机和动作。29 上使用 `causal-wam` 环境以及下列共享 tokenizer。其他节点需要能按发布清单中的路径访问数据与统计。
 
 ```bash
 python -m scripts.causal_cosmos3.verify_action_data \
-  --data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-episode-targets-v2/action_datasets.yaml \
   --cases configs/data/checks/robocoin_wam32_v2.yaml \
   --tokenizer /mnt/sfs_turbo/public/ckpts/Cosmos/Cosmos3-Edge/text_tokenizer \
   --preview-dir /tmp/wam-action-previews
 ```
+
+默认 `dual_pose` 的验证集在当前 160 步、起点步长 1 的配方下有 **4,731,361** 个候选窗口。配方每 1,000 个训练步启动一次完整验证，`joint` 为每个窗口遍历三种模式。仅检查数据接入时用上面的 batch 命令；短程训练如需跳过周期性验证，可显式设置 `--train.eval_steps 0 --train.eval_epochs 0`。
 
 29 的独立 shell 可先执行以下三行，使 Python 与 CANN 使用同一组运行库。
 
@@ -46,7 +47,7 @@ export LD_PRELOAD="/mnt/sfs_turbo/public/apps/miniforge3/envs/cosmos-framework-p
 
 原版 WAM 先枚举每集合法的候选起点。抽中起点后，`plan_read_window` 算实际文件位置与补齐长度，`make_sample` 调用 `read_window` 读动作、状态和视频，再按原配方编码和组包。提供 `episode_window_index` 后，候选窗口改在审核区间中枚举，帧号继续使用 episode 的原始坐标。固定步长的起点序列以“首起点、步数、窗口个数”存储，采样时解出原起点。普通数据源继续使用原有枚举方式。
 
-当前配方一次读最多 160 步动作、起点间距 1 帧，每 32 步组成一个块。对起点 `s` 的 `T` 个有效步，读取 `state_unified[s:s+T+1]`、`action_unified[s:s+T]`，相机在同一时间轴取帧。目标列已经对齐，`target_offset=0`。例如关抽屉第 3 集有 230 帧，审核区间为 `[53,230)`。可抽 17 个完整窗口，起点为 53 至 69。最后一个窗口读 69 至 228 行动作，终点观测是 229。AIRBOT 摆放海绵和蛋糕第 2 集保留 `[0,148)`，147 个真实动作步补到 160，末尾 13 步由时间 mask 排除，视频补齐复用最后一个真实画面。短窗口只补至最近的 32 的倍数。
+当前配方一次读最多 160 步动作、起点间距 1 帧，每 32 步组成一个块。对起点 `s` 的 `T` 个有效步，读取 `state_unified[s:s+T+1]`、`action_unified[s:s+T]`，相机在同一时间轴取帧。目标列已经对齐，`target_offset=0`。例如关抽屉第 3 集有 230 帧，审核区间为 `[53,230)`。可抽 17 个完整窗口，起点为 53 至 69。最后一个窗口读 69 至 228 行动作，终点观测是 229。AIRBOT 摆放海绵和蛋糕第 2 集保留 `[0,148)`，147 个真实动作步补到 160，末尾 13 步由时间 mask 排除，视频补齐复用最后一个真实画面。短窗口只补至最近的 32 的倍数。按子任务分段时，若所有标注和审核窗口都没有完整动作间隔，该集使用审核窗口和 episode 任务文本。
 
 实测 AI2 整理茶具第 229 集共 731 帧，审核区间为 `[36,594)`。打开和关闭审核索引，分别指定同一原帧起点 36 和 433。两个边界窗口的 RGB、时间戳、state、action、mask、32 步锚点与文本 token 逐元素一致。
 
@@ -93,12 +94,12 @@ python -m scripts.causal_cosmos3.datasets.robocoin.mask_profiles \
 | 框架验收 | 数据集维护者和 WAM 开发者 | 登记少量有区分度的样本，例如裁剪边界、左右腕交换、短集、非零目标偏移。核对期望来自人工审核或独立检查的源文件。 |
 
 1. 已有标准数据时，可直接编写 WAM 原生源 YAML。需要从厂家字段或审核索引导出时，将适配器放在 `scripts/causal_cosmos3/datasets/<dataset>/`。厂商坐标约定、旋转修复和相机判定属于数据侧。通用 loader 使用发布后的确定结果。
-2. 小型原生源清单可直接提交到 `configs/data/`，大型清单可随数据版本发布。训练的 `data.train_path` 直接指向原生 YAML。验收可用 `--source-sha256` 校验整份清单的摘要。验收还会逐源检查统计中已记录的采样模式、最大窗口和起点步长是否与有效配方一致。
+2. 小型原生源清单可直接提交到 `configs/data/`，大型清单可随数据版本发布。训练的 `data.train_path` 直接指向原生 YAML。验收可用 `--source-sha256` 校验整份清单的摘要。验收还会逐源检查统计中已记录的采样模式、最大窗口和起点步长（分段时也核对子任务开关，定长分段另核对重叠步数）是否与有效配方一致。
 3. 在 `configs/data/checks/` 登记验收样本，并运行同一个验收命令。把源 YAML、统计版本和例子一起评审。遇到原生配置无法表达的新读取语义时，给 action dataloader 增加显式可选字段，并用旧数据集验证缺省行为。训练入口保持框架原版。
 
 每个验收样本填写 `source`、`episode`、`observations`、`data_file` 和 `views`。每个逻辑视角给出 feature key、相对根目录的 MP4 路径和该集在 MP4 中的整数起始帧。多个 root 的 source 还要填写 `root`。显式 `columns` 可描述其它物理列和 `target_offset`。默认值与统一 55D 格式一致。可选 `stats_sha256` 锁定统计文件，`probe` 记录一个已知的归一化动作值。当前训练契约为每个窗口、每类张量提供一份维度 mask。验收会检查被读取的真实步是否满足这一条件。验收样本应属于训练选集。启用训练/验证划分时，命令先复用训练入口的划分规则。
 
-**RoboTwin 的独立例子**使用已有 `RoboTwin__adjust_bottle/clean` 第 0 集和原生源 YAML，覆盖 138 个有效步、22 个补齐步及三路相机。它演示了另一套数据在同一框架中的读取，RoboTwin 的全量统计和数据质量仍由该数据集的维护者验收。沿用上面的命令，将两个参数分别换为 `configs/data/checks/robotwin_sample.sources.yaml` 和 `configs/data/checks/robotwin_sample.yaml`。
+**RoboTwin 的独立例子**使用已有 `RoboTwin__adjust_bottle/clean` 第 0 集和原生源 YAML，覆盖 138 个有效步、22 个补齐步及三路相机。它演示了另一套数据在同一框架中的读取，RoboTwin 的全量统计和数据质量仍由该数据集的维护者验收。沿用上面的命令，添加 `--data.train_path configs/data/checks/robotwin_sample.sources.yaml`，并将 `--cases` 改为 `configs/data/checks/robotwin_sample.yaml`。
 
 ## 复现 RoboCOIN 的源清单
 
@@ -120,6 +121,6 @@ sha256sum "$out/action_datasets.yaml"
 
 - 训练 CLI 直接读取原生源 YAML。清单摘要和统计采样参数在数据验收阶段校验。[训练入口](../../../tasks/train_causal_cosmos3.py#L25) · [离线验收](../../../scripts/causal_cosmos3/verify_action_data.py#L31)
 - 读取器加载每集的有效观测窗口。T 个动作步需要 T+1 个有效观测，最后一个动作需要有后续观测。[有效窗口](../../../veomni/data/causal_cosmos3/readers/lerobot.py#L172)
-- 验收工具调用训练用的 native dataloader，从独立指定的 MP4 解码首、中、末帧逐像素核对，再按 episode 和本地帧号从 Parquet 读出目标和 mask，复用 WAM 编码核对张量。可用数值探针独立锁定一个结果。[验收入口](../../../scripts/causal_cosmos3/verify_action_data.py#L197)
+- 验收工具调用训练用的 native dataloader，从独立指定的 MP4 解码首、中、末帧逐像素核对，再按 episode 和本地帧号从 Parquet 读出目标和 mask，复用 WAM 编码核对张量。可用数值探针独立锁定一个结果。[验收入口](../../../scripts/causal_cosmos3/verify_action_data.py#L202)
 - 需要为稀有通道保留训练集号时，适配器根据每集的 state/action 布尔 mask 离线计算需留在训练集的集号。action 的源配置显式提供 `required_train_episodes` 时才会启用保护。[稀有通道覆盖](../../../scripts/causal_cosmos3/datasets/train_coverage.py#L8)
 - RoboCOIN 的源字段与审核索引在数据集适配器中解析。[源清单生成](../../../scripts/causal_cosmos3/datasets/robocoin/prepare_sources.py#L93)
