@@ -3134,3 +3134,18 @@ def test_reviewed_subtasks_fall_back_to_episode_task(roots, maximum):
         ds = dataset(root, candidates=candidates, episode_window_index="meta/review.jsonl")
         assert len(ds) == 1
         assert ds.get_window_metadata(0)[1:] == expected
+
+
+@pytest.mark.launch_plan(provider=LaunchSpec(device="cpu"))
+@pytest.mark.parametrize(
+    "maximum, field, value", [(32, "overlap", 31), (32, "use_subtask", False), (-1, "use_subtask", False)]
+)
+def test_statistics_check_segment_boundaries(maximum, field, value):
+    from scripts.causal_cosmos3.verify_action_data import check_statistics_windows
+
+    source = {"name": "fixture", "statistics": {"provenance": {"candidates": {field: value}}}}
+    config = {"sources": [source], "candidates": {"mode": "segmented", "max_actions": maximum}}
+    with pytest.raises(ValueError, match=f"statistics {field}"):
+        check_statistics_windows(config)
+    source["candidates"] = {field: value}
+    check_statistics_windows(config)

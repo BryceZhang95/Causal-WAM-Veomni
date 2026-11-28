@@ -40,6 +40,11 @@ def check_statistics_windows(config):
     """Check recorded sampling parameters for every source during offline acceptance."""
     for source in config["sources"]:
         candidates = CandidateConfig(**(config.get("candidates", {}) | source.get("candidates", {})))
+        window_fields = ["mode", "max_actions", "start_stride"]
+        if candidates.mode == "segmented" or candidates.max_actions == -1:
+            window_fields.append("use_subtask")
+            if candidates.max_actions != -1:
+                window_fields.append("overlap")
         stats = source["statistics"]
         if isinstance(stats, str):
             paths = [stats]
@@ -50,7 +55,7 @@ def check_statistics_windows(config):
             profiles = (stats,)
         for profile in profiles:
             measured = profile.get("provenance", {}).get("candidates") or {}
-            for key in ("mode", "max_actions", "start_stride"):
+            for key in window_fields:
                 expected = measured.get(key)
                 actual = getattr(candidates, key)
                 if expected is not None and expected != actual:
