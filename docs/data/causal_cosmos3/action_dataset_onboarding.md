@@ -4,18 +4,18 @@
 
 ## 训练同事使用 RoboCOIN
 
-在 `configs/dit/causal_cosmos3_edge_action.yaml` 的已有 `data` 节设置 `train_path: /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1/action_datasets.yaml`，或在现有启动命令上使用同名覆盖。
+在 `configs/dit/causal_cosmos3_edge_action.yaml` 的已有 `data` 节设置 `train_path: /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-episode-targets-v2/action_datasets.yaml`，或在现有启动命令上使用同名覆盖。
 
 ```text
---data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1/action_datasets.yaml
+--data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-episode-targets-v2/action_datasets.yaml
 ```
 
 在已激活 WAM 环境的仓库根目录运行如下命令，即可用真实 batch 检查窗口、相机和动作。29 上使用 `causal-wam` 环境以及下列共享 tokenizer。其他节点需要能按发布清单中的路径访问数据与统计。
 
 ```bash
 python -m scripts.causal_cosmos3.verify_action_data \
-  --data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1/action_datasets.yaml \
-  --cases configs/data/checks/robocoin_wam32_v1.yaml \
+  --data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-episode-targets-v2/action_datasets.yaml \
+  --cases configs/data/checks/robocoin_wam32_v2.yaml \
   --tokenizer /mnt/sfs_turbo/public/ckpts/Cosmos/Cosmos3-Edge/text_tokenizer \
   --preview-dir /tmp/wam-action-previews
 ```
@@ -32,9 +32,11 @@ export LD_PRELOAD="/mnt/sfs_turbo/public/apps/miniforge3/envs/cosmos-framework-p
 | --- | --- |
 | Agilex 关抽屉，第 3 集 | 审核观测范围 `[53,230)`，160 步窗口起点为 53 至 69。左腕槽使用 `right_wrist` 的文件，右腕槽使用 `left_wrist` 的文件。 |
 | AIRBOT 放置海绵，第 2 集 | 147 个有效步、13 个补齐步。该集统一目标与下一帧实际状态相等。第 33 步第 4 维的归一化值约为 0.0405955。 |
-| G1 托盘收苹果，第 0 集 | 单头部视角，55 个动作维度中有 10 个有效。 |
+| G1 托盘收苹果，第 0 集 | 单头部视角，一侧发布方目标未通过配对检验，全臂回退后有 28 个有效动作维度。 |
 
 三集全部通过时末行显示 `PASS 3 real action batches`。PNG 是 batch 实际输入的第一帧，三视角布局为上方头部、左下左腕、右下右腕。训练侧直接使用已编码的 `sample["action"]`。监督位置为 `action_valid_steps[:, None] & action_mask[None, :]`。本版每 32 步重设锚点，使用同一行的 `action_unified`，数据侧已完成发布方动作与替代目标的选择。
+
+**v2 动作来源。** 58,207 集沿用可信原生目标。111,168 集使用下一帧实测绝对构型，其中 31,245 集因一侧配对未通过而双臂一起回退。另外 9,401 集逐组补齐头、腰、末端或夹爪，可信原生目标保持原值。逐集来源在 `meta/episodes.jsonl` 的 `training_action` 中。所有真实训练步的 `mask_state` 与 `mask_action` 逐维一致。
 
 ## 首尾裁剪如何进入 WAM
 
@@ -48,36 +50,32 @@ export LD_PRELOAD="/mnt/sfs_turbo/public/apps/miniforge3/envs/cosmos-framework-p
 
 ## 按 mask 选择训练全集或子集
 
-训练侧只改 `data.train_path`。全量使用上面的 `wam32-publisher-first-v1/action_datasets.yaml`。分类清单在同级目录 `wam32-mask-profiles-v1/`。以下为互斥分类，分母为 WAM 的 178,776 集，含固定训练与验证两部分。表中每集计一次。实际训练按候选窗口采样。
+训练侧只改 `data.train_path`。全量使用上面的 `wam32-episode-targets-v2/action_datasets.yaml`。分类清单在同级目录 `wam32-mask-profiles-v2/`。以下为互斥分类，分母为 WAM 的 178,776 集，含固定训练与验证两部分。表中每集计一次。实际训练按候选窗口采样。
 
-| 条件（需要 state、action 在有效区间共同支持） | 配置文件 | 训练集 | 验证集 |
+| 条件 | 配置文件 | 训练集 | 验证集 |
 | --- | --- | ---: | ---: |
-| 双臂关节、完整位姿、双夹爪 | `dual_pose_gripper.yaml` | 91,614 | 4,908 |
-| 双臂关节、完整位姿、双灵巧手 | `dual_pose_hand.yaml` | 13,567 | 739 |
-| 双臂关节、完整位姿，手部无共同监督 | `dual_pose_no_tool.yaml` | 17,664 | 1,060 |
-| 双臂关节、仅 XYZ、双夹爪 | `dual_position_gripper.yaml` | 6,517 | 348 |
-| 双臂关节、仅 XYZ、双灵巧手 | `dual_position_hand.yaml` | 9,017 | 465 |
+| 双臂关节、完整位姿、双夹爪 | `dual_pose_gripper.yaml` | 98,903 | 5,325 |
+| 双臂关节、完整位姿、双灵巧手 | `dual_pose_hand.yaml` | 20,449 | 1,105 |
+| 双臂关节、完整位姿，手部无共同监督 | `dual_pose_no_tool.yaml` | 20,980 | 1,250 |
+| 双臂关节、仅 XYZ、双夹爪 | `dual_position_gripper.yaml` | 14,445 | 775 |
+| 双臂关节、仅 XYZ、双灵巧手 | `dual_position_hand.yaml` | 13,683 | 734 |
 | 双臂关节、仅 XYZ，手部无共同监督 | `dual_position_no_tool.yaml` | 1,069 | 58 |
-| 单臂关节、仅 XYZ、同侧夹爪 | `single_position_gripper.yaml` | 14,741 | 815 |
-| 单臂关节、仅 XYZ、同侧灵巧手 | `single_position_hand.yaml` | 11,548 | 635 |
-| 单臂关节、仅 XYZ，手部无共同监督 | `single_position_no_tool.yaml` | 3,316 | 190 |
-| 双臂都有完整关节，其余通道左右不对称 | `mixed.yaml` | 476 | 29 |
 
-还提供三份合并清单。`dual_pose.yaml` 包含双臂完整位姿的三行，`dual_position.yaml` 包含双臂都仅有 XYZ 的三行，`single_position.yaml` 包含单臂的三行。位姿要求 XYZ 和四元数全部有效。关节按本体声明的 6 或 7 轴检查，灵巧手要求同侧 6 个手部槽位齐全。“单臂”指共同可监督的臂数。腰、头和底盘不参与分组，各集仍保留其原始 mask。
+`dual_pose.yaml` 合并双臂完整位姿的三类，`dual_position.yaml` 合并双臂都仅有 XYZ 的三类。位姿要求 XYZ 和四元数齐全，关节按本体声明的 6 或 7 轴检查。腰、头和底盘不参与分组。
 
 这些配置按集选择，保留全部选中样本的原有模态和 mask。每集仍属于父发布版原定的训练或验证分区，归一化沿用相同的父训练集统计，适合只改变数据选择的对照实验。筛选清单在每个 root 的 `episodes` 中明确列出 `train` 和 `validation` 集号。旧版 WAM 会拒绝这种清单。
 
 例如，训练时只取双臂完整位姿且有双夹爪的数据，在原启动命令中设置：
 
 ```text
---data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-mask-profiles-v1/dual_pose_gripper.yaml
+--data.train_path /mnt/sfs_turbo/public/datasets/robocoin/control/wam32-mask-profiles-v2/dual_pose_gripper.yaml
 ```
 
 数据同事可离线用下列命令组合任意分类。一次列出多个分类表示取并集，输出供训练直接读取。训练侧只需要生成后的 YAML。
 
 ```bash
-release=/mnt/sfs_turbo/public/datasets/robocoin/control/wam32-publisher-first-v1
-profiles=/mnt/sfs_turbo/public/datasets/robocoin/control/wam32-mask-profiles-v1
+release=/mnt/sfs_turbo/public/datasets/robocoin/control/wam32-episode-targets-v2
+profiles=/mnt/sfs_turbo/public/datasets/robocoin/control/wam32-mask-profiles-v2
 python -m scripts.causal_cosmos3.datasets.robocoin.mask_profiles \
   --release "$release" --index "$profiles/index.json" \
   --profiles dual_pose_gripper dual_position_gripper \
@@ -109,12 +107,12 @@ root=/mnt/sfs_turbo/public/datasets/robocoin
 out=$(mktemp -d)
 python -m scripts.causal_cosmos3.datasets.robocoin.prepare_sources \
   --inventory "$root/control/unified_training_v3/index.json" \
-  --stats-dir "$root/control/wam32-publisher-first-v1/stats" \
+  --stats-dir "$root/control/wam32-episode-targets-v2/stats" \
   --output "$out/action_datasets.yaml"
 sha256sum "$out/action_datasets.yaml"
 ```
 
-`publisher-first-v1` 的 783 个子库应生成 `ecf2467471b7c396222d2969195ca7763fbddf72677ad1db3fc6f8338fbddb38`。这一命令重建的是 WAM 源清单。原始传感器数据转换和训练统计拟合属于更早的数据发布步骤。
+`episode-targets-v2` 的 783 个子库应生成 `795e6531e2e57f7bce7e32a6333f27351acd5e3679355937b9651631f398c4df`。这一命令重建的是 WAM 源清单。原始传感器数据转换和训练统计拟合属于更早的数据发布步骤。
 
 ## 维护入口
 

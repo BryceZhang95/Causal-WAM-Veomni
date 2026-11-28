@@ -1,4 +1,4 @@
-"""Export the reviewed publisher-first-v1 release as a native WAM source YAML."""
+"""Export a reviewed RoboCOIN release as a native WAM source YAML."""
 
 import argparse
 import json
@@ -112,7 +112,18 @@ def make_source(unit, standard_root, stats_dir):
         cameras=cameras,
         read=dict(episode_window_index=INDEX, decode_threads=1),
     )
-    if protected := training_guards(root, rows):
+    if "frozen_required_train_episodes" in unit:
+        protected = unit["frozen_required_train_episodes"]
+        if (
+            not isinstance(protected, list)
+            or any(type(ep) is not int for ep in protected)
+            or len(set(protected)) != len(protected)
+            or not set(protected) <= rows.keys()
+        ):
+            raise ValueError(f"{root}: invalid frozen training episode selection")
+    else:
+        protected = training_guards(root, rows)
+    if protected:
         result["required_train_episodes"] = {str(root): protected}
     return result
 
@@ -125,11 +136,16 @@ def main():
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
     inventory = json.loads(args.inventory.read_text())
-    if inventory["release"] != "publisher-first-v1" or inventory["training_index"] != INDEX:
+    if (
+        inventory["release"] not in ("publisher-first-v1", "episode-targets-v2")
+        or inventory["training_index"] != INDEX
+    ):
         raise ValueError("Unsupported RoboCOIN release or episode-index schema")
     units = inventory["units"]
     if not units or len({u["unit"] for u in units}) != len(units):
         raise ValueError("Empty inventory or duplicate unit names")
+    if inventory["release"] == "episode-targets-v2" and any("frozen_required_train_episodes" not in u for u in units):
+        raise ValueError("The v2 inventory must preserve the parent episode partition")
     build = partial(
         make_source, standard_root=Path(inventory["standard_root"]).resolve(), stats_dir=args.stats_dir.resolve()
     )
