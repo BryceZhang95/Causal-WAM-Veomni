@@ -36,7 +36,9 @@ export LD_PRELOAD="/mnt/sfs_turbo/public/apps/miniforge3/envs/cosmos-framework-p
 
 三集全部通过时末行显示 `PASS 3 real action batches`。PNG 是 batch 实际输入的第一帧，三视角布局为上方头部、左下左腕、右下右腕。训练侧直接使用已编码的 `sample["action"]`。监督位置为 `action_valid_steps[:, None] & action_mask[None, :]`。本版每 32 步重设锚点，使用同一行的 `action_unified`，数据侧已完成发布方动作与替代目标的选择。
 
-**v2 动作来源。** 58,207 集沿用可信原生目标。111,168 集使用下一帧实测绝对构型，其中 31,245 集因一侧配对未通过而双臂一起回退。另外 9,401 集逐组补齐头、腰、末端或夹爪，可信原生目标保持原值。逐集来源在 `meta/episodes.jsonl` 的 `training_action` 中。所有真实训练步的 `mask_state` 与 `mask_action` 逐维一致。
+**v2 动作来源。** 在训练与验证共 178,776 集中，65,731 集的有效目标全部来自发布方，111,168 集使用下一帧实测绝对构型（其中 31,245 集因单侧配对失败而双臂一起回退），1,877 集保留可信原生目标并逐组补齐末端或夹爪。逐集来源见 `meta/episodes.jsonl` 的 `training_action`。真实训练步的 `mask_state` 与 `mask_action` 逐维一致。
+
+**头腰监督。** 18 个 Galbot 子库共 8,408 集有头腰观测、缺少对应原生指令。其中 5,439 集屏蔽头部，2,969 集同时屏蔽头部和腰部。数据保持 55 维，相关槽位在 `state_unified` 和 `action_unified` 中为零，两路 mask 为 false，归一化统计跳过这些维度。另有 69,753 集提供对应原生指令，沿用已发布的监督范围。训练侧按统一 mask 读取即可。
 
 ## 首尾裁剪如何进入 WAM
 
